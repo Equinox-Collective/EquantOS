@@ -115,7 +115,7 @@ else
     CLR_OK      := [SUCCESS]
     CLR_INFO    := [INFO]
 
-    LOG_STEP = @echo   $1 $2
+    LOG_STEP = @echo   $1 $(subst >,^>,$(subst <,^<,$2))
     LOG_MSG  = @echo $1
 	WRITE_NSH = (echo \EFI\BOOT\BOOTX64.EFI) > build\iso\startup.nsh
 endif
@@ -181,12 +181,14 @@ ALL_USERSPACE := build/iso/hello.elf \
 # On-disk caches (font atlas + page-cache preload list), generated from res/font.psf
 CACHE_FILES := build/cache/FONTATLAS.BIN build/cache/PRELOAD.TXT
 
-$(CACHE_FILES): res/font.psf tools/gen_font_atlas.py
+build/cache/FONTATLAS.BIN build/cache/PRELOAD.TXT &: res/font.psf tools/gen_font_atlas.py
 	@$(call MKDIR,build/cache)
 	$(Q)python tools/gen_font_atlas.py --out-dir build/cache
 
+# Копирование сгенерированных кэшей в структуру ISO-образа
 build/iso/CACHE/%: build/cache/%
 	@$(call MKDIR,build/iso/CACHE)
+	$(call LOG_STEP,$(CLR_INFO),$< -> $@)
 	$(Q)$(call CP,$<,$@)
 
 # ==============================================================================
@@ -365,7 +367,8 @@ build/iso/lib/tcc/libtcc1.a: res/tcc/libtcc1.a
 	$(Q)$(call CP,$<,$@)
 
 build/iso/lib/tcc/include: ports/tcc/src/include
-	@$(call MKDIR,build/iso/lib/tcc)
+	@$(call RMDIR,build/iso/lib/tcc/include)
+	@$(call MKDIR,build/iso/lib/tcc/include)
 	$(call LOG_STEP,$(CLR_INFO),$< -> $@)
 	$(Q)$(call CP_R,$<,$@)
 
@@ -390,6 +393,7 @@ build/iso/lib/crtn.o: sdk/sysroot/lib/crtn.o
 	$(Q)$(call CP,$<,$@)
 
 build/iso/usr/include: sdk/sysroot/include
+	@$(call RMDIR,build/iso/usr/include)
 	@$(call MKDIR,build/iso/usr/include)
 	$(call LOG_STEP,$(CLR_INFO),$< -> $@)
 	$(Q)$(call CP_R,$<,$@)

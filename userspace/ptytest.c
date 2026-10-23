@@ -10,6 +10,7 @@
 #include <termios.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
+#include <stdbool.h>
 
 #define COLOR_RESET   "\033[0m"
 #define COLOR_GREEN   "\033[1;32m"
