@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "../core/gen/cpu.h"
 
 #define MAX_OPEN_FILES 128
 #define NUM_PRIORITIES 32
@@ -99,8 +100,12 @@ typedef struct task {
     struct task *sleep_next;
 
     process_t *process;
+    uint64_t sigpending;
+    uint64_t sigmask;
+    uint64_t saved_sigmask;
+    bool has_saved_sigmask;
 
-    uint8_t fpu_state[528] __attribute__((aligned(16)));
+    uint8_t fpu_state[2816] __attribute__((aligned(64)));
 
     struct task *sched_next;
     struct task *sched_prev;
@@ -108,7 +113,7 @@ typedef struct task {
     struct task *prev;
 } task_t;
 
-#define task_fpu_area(t) ((void*)(((uintptr_t)((t)->fpu_state) + 15) & ~15ULL))
+#define task_fpu_area(t) ((void*)(((uintptr_t)((t)->fpu_state) + 63) & ~63ULL))
 
 extern task_t *current_task;
 extern task_t *task_list;

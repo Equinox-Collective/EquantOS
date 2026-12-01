@@ -103,10 +103,9 @@ exception_common:
     sub rsp, 8          ; Align RSP to 16 bytes boundary for System V ABI
     call panic_handler
     add rsp, 8
-.halt_loop:
-    cli
-    hlt
-    jmp .halt_loop
+    RESTORE_REGS
+    add rsp, 16
+    iretq
 
 ; Обработчик спонтанных IRQ
 [global irq_ignore_handler]
@@ -141,6 +140,7 @@ irq0_handler_asm:
     add rsp, 8
 
     ; 2. Update timer ticks and drivers
+    mov rdi, rsp
     sub rsp, 8
     call timer_callback  
     add rsp, 8
@@ -322,13 +322,8 @@ syscall_entry_asm:
     pop rbx
     pop rax                              ; RAX содержит результат сисколла
 
-    ; 7. Восстанавливаем контекст пользователя
-    pop rcx                              ; User RIP
-    add rsp, 8                           ; Пропускаем CS
-    pop r11                              ; User RFLAGS (включая IF)
-    pop rsp                              ; Восстанавливаем User RSP
-
-    db 0x48, 0x0F, 0x07                  ; sysretq (64-bit SYSRET)
+    ; 7. Восстанавливаем контекст пользователя (iretq guarantees CS=0x23/SS=0x1B under KVM)
+    iretq
 
 section .data
 [global isr_stub_table]

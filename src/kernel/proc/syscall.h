@@ -583,6 +583,8 @@ extern bool g_syscall_sysret_enabled;
 // Terminate the current process as exit(code) would (used for fatal faults)
 void process_exit_current(int code);
 void syscall_handler(void *regs_ptr);
+bool signal_deliver_trap(void *cpu_state_ptr, int signum, uint64_t fault_addr);
+void signal_deliver_pending_cpu(void *cpu_state_ptr);
 void linux_syscall_handler(void *regs_ptr);
 int64_t sys_kill_handler(int pid, int sig);
 

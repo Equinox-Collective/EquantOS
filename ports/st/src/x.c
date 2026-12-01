@@ -976,6 +976,15 @@ xloadfont(Font *f, FcPattern *pattern)
 	f->height = f->ascent + f->descent;
 	f->width = DIVCEIL(extents.xOff, strlen(ascii_printable));
 
+	{
+		FcChar8 *ffile = NULL;
+		double px = -1.0;
+		FcPatternGetString(f->match->pattern, FC_FILE, 0, &ffile);
+		FcPatternGetDouble(f->match->pattern, FC_PIXEL_SIZE, 0, &px);
+		fprintf(stderr, "[st-font] file=%s px=%.1f w=%d h=%d\n",
+			ffile ? (const char *)ffile : "(null)", px, f->width, f->height);
+	}
+
 	return 0;
 }
 

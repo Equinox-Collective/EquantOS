@@ -43,6 +43,18 @@ static vfs_file_operations_t null_fops = {
     .write = dev_null_write
 };
 
+static int64_t dev_zero_read(vfs_node_t *node, uint64_t offset, uint64_t size, uint8_t *buffer) {
+    (void)node; (void)offset;
+    if (!buffer || size == 0) return 0;
+    memset(buffer, 0, size);
+    return (int64_t)size;
+}
+
+static vfs_file_operations_t zero_fops = {
+    .read = dev_zero_read,
+    .write = dev_null_write
+};
+
 // Handlers for /dev/input0 (Unified Input Subsystem Event Stream)
 static int64_t dev_input_read(vfs_node_t *node, uint64_t offset, uint64_t size, uint8_t *buffer) {
     (void)node; (void)offset;
@@ -426,6 +438,7 @@ void devfs_init(void) {
 
     // 2. Standard TTY and NULL devices
     devfs_register_device("null", &null_fops, NULL, 0666);
+    devfs_register_device("zero", &zero_fops, NULL, 0666);
     devfs_register_device("tty",  &tty_device_fops, NULL, 0666);
     devfs_register_device("tty0", &tty_device_fops, NULL, 0666);
     devfs_register_device("tty1", &tty_device_fops, NULL, 0666);

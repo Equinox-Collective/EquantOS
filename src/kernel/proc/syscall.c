@@ -1118,7 +1118,10 @@ static int64_t sys_mmap_handler(uint64_t addr, size_t length, int prot, int flag
     if (flags & MAP_ANONYMOUS) {
         for (size_t i = 0; i < page_count; i++) {
             void *phys = pmm_alloc();
-            if (!phys) return -ENOMEM;
+            if (!phys) {
+                strace_log("[MMAP] ENOMEM on anon mmap len=0x%llx (free_pages=%llu)\n", (unsigned long long)length, (unsigned long long)pmm_get_free_pages());
+                return -ENOMEM;
+            }
             memset((void *)VIRT((uint64_t)phys), 0, PAGE_SIZE);
 
             uint64_t pte_flags = PTE_PRESENT | PTE_USER;
@@ -1134,7 +1137,10 @@ static int64_t sys_mmap_handler(uint64_t addr, size_t length, int prot, int flag
         vfs_node_t *node = current_task->process->files[fd];
         for (size_t i = 0; i < page_count; i++) {
             void *phys = pmm_alloc();
-            if (!phys) return -ENOMEM;
+            if (!phys) {
+                strace_log("[MMAP] ENOMEM on anon mmap len=0x%llx (free_pages=%llu)\n", (unsigned long long)length, (unsigned long long)pmm_get_free_pages());
+                return -ENOMEM;
+            }
             memset((void *)VIRT((uint64_t)phys), 0, PAGE_SIZE);
 
             uint64_t file_pos = (uint64_t)offset + (i * PAGE_SIZE);
@@ -1151,6 +1157,8 @@ static int64_t sys_mmap_handler(uint64_t addr, size_t length, int prot, int flag
         return (int64_t)virt_addr;
     }
 
+    strace_log("[MMAP] EINVAL addr=0x%llx len=0x%llx prot=0x%x flags=0x%x fd=%d off=0x%llx\n",
+               (unsigned long long)addr, (unsigned long long)length, prot, flags, fd, (unsigned long long)offset);
     return -EINVAL;
 }
 
@@ -1235,6 +1243,9 @@ static int64_t sys_futex_handler(uint32_t *uaddr, int op, uint32_t val,
         if (*uaddr != val) {
             return -EAGAIN;
         }
+        if (current_task->sigpending & ~current_task->sigmask) {
+            return -EINTR;
+        }
 
         current_task->futex_addr = (uint64_t)uaddr;
 
@@ -1253,6 +1264,10 @@ static int64_t sys_futex_handler(uint32_t *uaddr, int op, uint32_t val,
         } else {
             sched_block(current_task);
             sched_yield();
+            if (current_task->sigpending & ~current_task->sigmask) {
+                current_task->futex_addr = 0;
+                return -EINTR;
+            }
         }
 
         current_task->futex_addr = 0;
@@ -1631,7 +1646,7 @@ static int64_t sys_clone_handler(uint64_t flags, uint64_t stack_top, int *parent
     }
 
     // 1. Force save the current live FPU/SSE registers into current_task before cloning!
-    __asm__ volatile("fxsave64 (%0)" :: "r"(task_fpu_area(current_task)) : "memory");
+    fpu_save(task_fpu_area(current_task));
 
     page_table_t *child_pml4 = NULL;
     if (flags & CLONE_VM) {
@@ -1697,6 +1712,9 @@ static int64_t sys_clone_handler(uint64_t flags, uint64_t stack_top, int *parent
     child_task->time_slice = 10;
     child_task->fs_base = (flags & CLONE_SETTLS) ? tls : current_task->fs_base;
     child_task->process = child_proc;
+    child_task->sigpending = 0;
+    child_task->sigmask = current_task->sigmask;
+    child_task->has_saved_sigmask = false;
 
     child_task->kstack_at_bottom = (uint64_t)kmalloc(16384) + 16384;
     if (!child_task->kstack_at_bottom) {
@@ -1985,15 +2003,239 @@ static int64_t sys_rt_sigprocmask_handler(int how, const uint64_t *set, uint64_t
     if (!current_task || !current_task->process) return -EINVAL;
 
     if (oldset) {
-        *oldset = current_task->process->sigmask;
+        *oldset = current_task->sigmask;
     }
     if (set) {
-        if (how == SIG_BLOCK) current_task->process->sigmask |= *set;
-        else if (how == SIG_UNBLOCK) current_task->process->sigmask &= ~(*set);
-        else if (how == SIG_SETMASK) current_task->process->sigmask = *set;
+        if (how == SIG_BLOCK) current_task->sigmask |= *set;
+        else if (how == SIG_UNBLOCK) current_task->sigmask &= ~(*set);
+        else if (how == SIG_SETMASK) current_task->sigmask = *set;
         else return -EINVAL;
     }
     return 0;
+}
+
+typedef struct {
+    int32_t si_signo;
+    int32_t si_errno;
+    int32_t si_code;
+    int32_t _pad0;
+    uint64_t si_addr;
+    uint8_t _pad[128 - 24];
+} __attribute__((packed)) linux_siginfo_t;
+
+typedef struct {
+    uint64_t uc_flags;
+    uint64_t uc_link;
+    uint64_t ss_sp;
+    int32_t  ss_flags;
+    int32_t  _ss_pad;
+    uint64_t ss_size;
+    uint64_t gregs[23];
+    uint64_t fpregs;
+    uint64_t _mc_res[8];
+    uint64_t uc_sigmask;
+    uint8_t  _rest[936 - 304];
+} __attribute__((packed)) linux_ucontext_t;
+
+typedef struct {
+    uint64_t pretcode;
+    linux_ucontext_t uc;
+    linux_siginfo_t info;
+    uint64_t _fp_pad;
+    uint8_t fpstate[512];
+} __attribute__((packed)) linux_rt_sigframe_t;
+
+_Static_assert(sizeof(linux_siginfo_t) == 128, "linux_siginfo_t size mismatch");
+_Static_assert(sizeof(linux_ucontext_t) == 936, "linux_ucontext_t size mismatch");
+
+bool signal_deliver_trap(void *cpu_state_ptr, int signum, uint64_t fault_addr) {
+    cpu_state_t *state = (cpu_state_t *)cpu_state_ptr;
+    if (!state || !current_task || !current_task->process) return false;
+    if (signum <= 0 || signum >= NSIG) return false;
+
+    sigaction_info_t *entry = &current_task->process->sigactions[signum];
+    if (entry->handler <= 1) return false;
+
+    uint64_t sp = state->user_rsp;
+    if (sp < 0x10000ULL + 128ULL + sizeof(linux_rt_sigframe_t)) return false;
+    sp -= 128; // x86_64 red zone
+    sp -= sizeof(linux_rt_sigframe_t);
+    sp &= ~15ULL;
+    sp -= 8; // pretcode at sp (sp % 16 == 8), &uc at sp + 8 (16-byte aligned)
+
+    if (!validate_user_memory((void *)sp, sizeof(linux_rt_sigframe_t), true)) {
+        return false;
+    }
+
+    linux_rt_sigframe_t *frame = (linux_rt_sigframe_t *)sp;
+    memset(frame, 0, sizeof(*frame));
+    frame->pretcode = entry->restorer;
+    __asm__ volatile("fxsave64 (%0)" :: "r"(frame->fpstate) : "memory");
+    frame->uc.fpregs = (uint64_t)frame->fpstate;
+
+    frame->info.si_signo = signum;
+    frame->info.si_code = 1; // SEGV_MAPERR / generic trap
+    frame->info.si_addr = fault_addr;
+
+    frame->uc.gregs[0]  = state->r8;
+    frame->uc.gregs[1]  = state->r9;
+    frame->uc.gregs[2]  = state->r10;
+    frame->uc.gregs[3]  = state->r11;
+    frame->uc.gregs[4]  = state->r12;
+    frame->uc.gregs[5]  = state->r13;
+    frame->uc.gregs[6]  = state->r14;
+    frame->uc.gregs[7]  = state->r15;
+    frame->uc.gregs[8]  = state->rdi;
+    frame->uc.gregs[9]  = state->rsi;
+    frame->uc.gregs[10] = state->rbp;
+    frame->uc.gregs[11] = state->rbx;
+    frame->uc.gregs[12] = state->rdx;
+    frame->uc.gregs[13] = state->rax;
+    frame->uc.gregs[14] = state->rcx;
+    frame->uc.gregs[15] = state->user_rsp;
+    frame->uc.gregs[16] = state->rip;
+    frame->uc.gregs[17] = state->rflags;
+    frame->uc.gregs[18] = (state->cs & 0xFFFF) | ((state->ss & 0xFFFF) << 48);
+    frame->uc.gregs[19] = state->error_code;
+    frame->uc.gregs[20] = state->int_no;
+    uint64_t restore_mask = current_task->has_saved_sigmask ? current_task->saved_sigmask : current_task->sigmask;
+    current_task->has_saved_sigmask = false;
+    frame->uc.gregs[21] = restore_mask;
+    frame->uc.gregs[22] = fault_addr;
+    frame->uc.uc_sigmask = restore_mask;
+
+    if (!(entry->flags & 0x40000000ULL /* SA_NODEFER */)) {
+        current_task->sigmask |= entry->mask | (1ULL << (signum - 1));
+    } else {
+        current_task->sigmask |= entry->mask;
+    }
+
+    state->rdi = (uint64_t)signum;
+    state->rsi = (uint64_t)&frame->info;
+    state->rdx = (uint64_t)&frame->uc;
+    state->rax = 0;
+    state->rip = entry->handler;
+    state->user_rsp = sp;
+    state->cs = 0x23;
+    state->ss = 0x1B;
+    state->rflags &= ~(1ULL << 10); // Clear DF for System V ABI
+    return true;
+}
+
+void signal_deliver_pending_cpu(void *cpu_state_ptr) {
+    cpu_state_t *state = (cpu_state_t *)cpu_state_ptr;
+    if (!state || state->cs != 0x23) return;
+    if (!current_task || !current_task->process || current_task->sigpending == 0) return;
+
+    uint64_t deliverable = current_task->sigpending & ~current_task->sigmask;
+    if (deliverable == 0) return;
+
+    for (int sig = 1; sig < NSIG; sig++) {
+        uint64_t bit = 1ULL << (sig - 1);
+        if ((deliverable & bit) && current_task->process->sigactions[sig].handler > 1) {
+            current_task->sigpending &= ~bit;
+            signal_deliver_trap(state, sig, 0);
+            break;
+        }
+    }
+}
+
+static void signal_deliver_pending_syscall(syscall_regs_t *regs) {
+    if (!regs || !current_task || !current_task->process || current_task->sigpending == 0) return;
+    cpu_state_t tmp;
+    tmp.r15 = regs->r15; tmp.r14 = regs->r14; tmp.r13 = regs->r13; tmp.r12 = regs->r12;
+    tmp.r11 = regs->r11; tmp.r10 = regs->r10; tmp.r9  = regs->r9;  tmp.r8  = regs->r8;
+    tmp.rdi = regs->rdi; tmp.rsi = regs->rsi; tmp.rbp = regs->rbp;
+    tmp.rdx = regs->rdx; tmp.rcx = regs->rcx; tmp.rbx = regs->rbx; tmp.rax = regs->rax;
+    tmp.int_no = 0; tmp.error_code = 0;
+    tmp.rip = regs->rip; tmp.cs = regs->cs; tmp.rflags = regs->rflags;
+    tmp.user_rsp = regs->rsp; tmp.ss = regs->ss;
+
+    signal_deliver_pending_cpu(&tmp);
+    if (tmp.rip != regs->rip) {
+        regs->r15 = tmp.r15; regs->r14 = tmp.r14; regs->r13 = tmp.r13; regs->r12 = tmp.r12;
+        regs->r11 = tmp.r11; regs->r10 = tmp.r10; regs->r9  = tmp.r9;  regs->r8  = tmp.r8;
+        regs->rdi = tmp.rdi; regs->rsi = tmp.rsi; regs->rbp = tmp.rbp;
+        regs->rdx = tmp.rdx; regs->rcx = tmp.rcx; regs->rbx = tmp.rbx; regs->rax = tmp.rax;
+        regs->rip = tmp.rip; regs->cs = tmp.cs; regs->rflags = tmp.rflags;
+        regs->rsp = tmp.user_rsp; regs->ss = tmp.ss;
+    }
+}
+
+static int64_t sys_tkill_handler(int tgid, int tid, int sig) {
+    if (sig < 0 || sig >= NSIG) return -EINVAL;
+    extern task_t *task_list;
+    if (!task_list) return -ESRCH;
+
+    task_t *curr = task_list;
+    task_t *target = NULL;
+    do {
+        if ((int)curr->id == tid && curr->state != TASK_STATE_ZOMBIE) {
+            if (tgid <= 0 || (curr->process && (int)curr->process->pid == tgid)) {
+                target = curr;
+                break;
+            }
+        }
+        curr = curr->next;
+    } while (curr && curr != task_list);
+
+    if (!target) return -ESRCH;
+    if (sig == 0) return 0;
+
+    if (sig == SIGKILL || sig == SIGTERM) {
+        if (target == current_task) sys_exit_handler(128 + sig);
+        else process_terminate_task(target, 128 + sig);
+        return 0;
+    }
+
+    if (target->process && target->process->sigactions[sig].handler > 1) {
+        target->sigpending |= (1ULL << (sig - 1));
+        if (target->state == TASK_STATE_BLOCKED || target->state == TASK_STATE_SLEEPING) {
+            sched_unblock(target);
+        }
+    }
+    return 0;
+}
+
+static int64_t sys_rt_sigreturn_handler(syscall_regs_t *regs) {
+    if (!regs || !current_task || !current_task->process) return -EINVAL;
+    const linux_ucontext_t *uc = (const linux_ucontext_t *)regs->rsp;
+    if (!validate_user_memory(uc, sizeof(*uc), false)) {
+        process_exit_current(139);
+        return -EFAULT;
+    }
+
+    regs->r8  = uc->gregs[0];
+    regs->r9  = uc->gregs[1];
+    regs->r10 = uc->gregs[2];
+    regs->r11 = uc->gregs[3];
+    regs->r12 = uc->gregs[4];
+    regs->r13 = uc->gregs[5];
+    regs->r14 = uc->gregs[6];
+    regs->r15 = uc->gregs[7];
+    regs->rdi = uc->gregs[8];
+    regs->rsi = uc->gregs[9];
+    regs->rbp = uc->gregs[10];
+    regs->rbx = uc->gregs[11];
+    regs->rdx = uc->gregs[12];
+    regs->rax = uc->gregs[13];
+    regs->rcx = uc->gregs[14];
+    regs->rsp = uc->gregs[15];
+    regs->rip = uc->gregs[16];
+    regs->rflags = (uc->gregs[17] & 0x254DD5ULL) | 0x202ULL;
+    regs->cs = 0x23;
+    regs->ss = 0x1B;
+    current_task->sigmask = uc->uc_sigmask;
+
+    if (uc->fpregs != 0 && validate_user_memory((const void *)uc->fpregs, 512, false)) {
+        uint8_t kfp_buf[512 + 16];
+        uint8_t *kfp = (uint8_t *)(((uintptr_t)kfp_buf + 15) & ~15ULL);
+        memcpy(kfp, (const void *)uc->fpregs, 512);
+        uint32_t *mxcsr = (uint32_t *)(kfp + 24);
+        *mxcsr &= 0xFFBFU;
+        __asm__ volatile("fxrstor64 (%0)" :: "r"(kfp) : "memory");
+    }
+    return (int64_t)regs->rax;
 }
 
 // ============================================================================
@@ -2789,7 +3031,7 @@ static int64_t sys_execve_handler(const char *filename, char *const argv[], char
 
     // Initialize FPU/SSE control state for new binary
     task_init_fpu(current_task);
-    __asm__ volatile("fxrstor64 (%0)" :: "r"(task_fpu_area(current_task)) : "memory");
+    fpu_restore(task_fpu_area(current_task));
 
     regs->rip = new_entry;
     regs->rcx = new_entry;
@@ -2878,6 +3120,7 @@ static const char *get_syscall_name(uint64_t no) {
         case 97: return "getrlimit";
         case 98: return "getrusage";
         case 99: return "sysinfo";
+        case 128: return "rt_sigtimedwait";
         case 104: return "getgid";
         case 105: return "setuid";
         case 106: return "setgid";
@@ -2889,6 +3132,8 @@ static const char *get_syscall_name(uint64_t no) {
         case 158: return "arch_prctl";
         case 186: return "gettid";
         case 202: return "futex";
+        case 203: return "sched_setaffinity";
+        case 204: return "sched_getaffinity";
         case 217: return "getdents64";
         case 218: return "set_tid_address";
         case 221: return "fadvise64";
@@ -2910,6 +3155,8 @@ static const char *get_syscall_name(uint64_t no) {
 }
 
 void syscall_handler(void *regs_ptr) {
+    extern void lockdiag_on_syscall(void);
+    lockdiag_on_syscall();
     syscall_regs_t *regs = (syscall_regs_t *)regs_ptr;
     uint64_t syscall_no = regs->rax;
     int64_t ret = -ENOSYS;
@@ -2920,7 +3167,10 @@ void syscall_handler(void *regs_ptr) {
 
     bool quiet = strace_pid == 0 ||
                  (strace_pid != STRACE_ALL && strace_pid != pid) ||
-                 (syscall_no == SYS_CLOCK_GETTIME);
+                 (syscall_no == SYS_CLOCK_GETTIME) ||
+                 (syscall_no == SYS_MMAP) || (syscall_no == SYS_MUNMAP) ||
+                 (syscall_no == SYS_MPROTECT) || (syscall_no == SYS_RT_SIGRETURN) ||
+                 (syscall_no == SYS_WRITEV) || (syscall_no == SYS_RT_SIGPROCMASK);
 
     if (!quiet) {
         strace_log("[STRACE %u] > %s(%d) args=(0x%llx, 0x%llx, 0x%llx)\n",
@@ -2973,7 +3223,7 @@ void syscall_handler(void *regs_ptr) {
             ret = sys_rt_sigprocmask_handler((int)regs->rdi, (const uint64_t *)regs->rsi, (uint64_t *)regs->rdx, (size_t)regs->r10);
             break;
         case SYS_RT_SIGRETURN:
-            ret = 0;
+            ret = sys_rt_sigreturn_handler(regs);
             break;
         case SYS_IOCTL:
             ret = sys_ioctl_handler((int)regs->rdi, (uint32_t)regs->rsi, (void *)regs->rdx);
@@ -3167,9 +3417,13 @@ void syscall_handler(void *regs_ptr) {
             ret = sys_wait4_handler((int)regs->rdi, (int *)regs->rsi, (int)regs->rdx);
             break;
         case SYS_KILL:
-        case SYS_TKILL:
-        case SYS_TGKILL:
             ret = sys_kill_handler((int)regs->rdi, (int)regs->rsi);
+            break;
+        case SYS_TKILL:
+            ret = sys_tkill_handler(0, (int)regs->rdi, (int)regs->rsi);
+            break;
+        case SYS_TGKILL:
+            ret = sys_tkill_handler((int)regs->rdi, (int)regs->rsi, (int)regs->rdx);
             break;
         case SYS_UNAME:
             ret = sys_uname_handler((struct linux_utsname *)regs->rdi);
@@ -3327,6 +3581,57 @@ void syscall_handler(void *regs_ptr) {
         case SYS_FUTEX:
             ret = sys_futex_handler((uint32_t *)regs->rdi, (int)regs->rsi, (uint32_t)regs->rdx, (const struct linux_timespec *)regs->r10, (uint32_t *)regs->r8, (uint32_t)regs->r9);
             break;
+        case 128: { // rt_sigtimedwait(set, info, timeout, sigsetsize)
+            const struct linux_timespec *ts = (const struct linux_timespec *)regs->rdx;
+            uint64_t ticks = 60000; // 10 min sleep if timeout == NULL (sigwait)
+            if (ts && validate_user_memory(ts, sizeof(*ts), false)) {
+                ticks = (uint64_t)ts->tv_sec * 100 + (uint64_t)ts->tv_nsec / 10000000ULL;
+            }
+            if (ticks > 0) {
+                sched_make_sleep(current_task, tick + ticks);
+                sched_yield();
+            }
+            ret = -EAGAIN;
+            break;
+        }
+        case 130: { // rt_sigsuspend(mask, sigsetsize)
+            uint64_t wait_mask = 0;
+            const uint64_t *umask = (const uint64_t *)regs->rdi;
+            if (umask && validate_user_memory(umask, sizeof(uint64_t), false)) {
+                wait_mask = *umask;
+            }
+            uint64_t old_mask = current_task ? current_task->sigmask : 0;
+            if (current_task) {
+                current_task->sigmask = wait_mask;
+            }
+            while (current_task && (current_task->sigpending & ~wait_mask) == 0) {
+                sched_block(current_task);
+                sched_yield();
+            }
+            if (current_task) {
+                current_task->saved_sigmask = old_mask;
+                current_task->has_saved_sigmask = true;
+            }
+            ret = -EINTR;
+            break;
+        }
+        case 203: // sched_setaffinity(pid, cpusetsize, mask)
+            ret = 0;
+            break;
+        case 204: { // sched_getaffinity(pid, cpusetsize, mask)
+            size_t cpusetsize = (size_t)regs->rsi;
+            uint8_t *mask = (uint8_t *)regs->rdx;
+            if (cpusetsize == 0) {
+                ret = -EINVAL;
+            } else if (!mask || !validate_user_memory(mask, cpusetsize, true)) {
+                ret = -EFAULT;
+            } else {
+                memset(mask, 0, cpusetsize);
+                mask[0] = 0x01; // single online CPU
+                ret = (cpusetsize < sizeof(uint64_t)) ? (int64_t)cpusetsize : (int64_t)sizeof(uint64_t);
+            }
+            break;
+        }
         case SYS_GETDENTS64:
             ret = sys_getdents64_handler((int)regs->rdi, (void *)regs->rsi, (size_t)regs->rdx);
             break;
@@ -3442,6 +3747,9 @@ void syscall_handler(void *regs_ptr) {
     }
 
     regs->rax = (uint64_t)ret;
+    if (current_task && current_task->sigpending) {
+        signal_deliver_pending_syscall(regs);
+    }
 
     #if STRACE_DEBUG_ENABLED
     if (!quiet) {

@@ -1,4 +1,5 @@
 prog "Terminal" xterm /bin/st.elf
+prog "Minecraft 1.0.0" - /bin/minecraft
 prog "NetSurf" web-browser /usr/bin/netsurf-x
 prog "XEyes" - /bin/xeyes.elf
 separator
