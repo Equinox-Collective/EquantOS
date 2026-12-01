@@ -1,0 +1,20 @@
+#!/bin/sh
+# EquantOS Minecraft 1.0.0 Launcher (CACAO JIT + OSMesa software GL)
+export HOME=/tmp
+export DISPLAY=${DISPLAY:-:0}
+MC=/cdrom/mc
+
+USER=${1:-EquantPlayer}
+W=${2:-640}
+H=${3:-480}
+
+echo "[EquantMC] Starting Minecraft 1.0.0 ($USER, ${W}x${H}) with CACAO JIT..."
+exec /bin/cacao_mc.elf \
+    -Xms64m -Xmx256m \
+    -Duser.home=/tmp \
+    -Dos.name=Linux \
+    -Djava.library.path=/usr/lib/classpath \
+    -Dawt.toolkit=EqToolkit \
+    -Xbootclasspath:"$MC/vm.zip:$MC/glibj.zip:$MC/lwjgl.jar" \
+    -cp "$MC:$MC/minecraft.jar:$MC/lwjgl_util.jar:$MC/jinput.jar" \
+    EqMinecraftLauncher "$USER" "$W" "$H"

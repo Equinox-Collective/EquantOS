@@ -29,7 +29,8 @@ USER_CRT_POST  := sdk/sysroot/lib/libc.a sdk/sysroot/lib/crtn.o
 
 # QEMU Hardware Emulation Flags
 QEMU      := qemu-system-x86_64
-QEMUFLAGS := -m 512M \
+QEMUFLAGS := -m 1024M \
+             -enable-kvm -cpu host \
              -vga std \
              -boot d \
 			 -bios OVMF.fd \
@@ -47,7 +48,8 @@ QEMUFLAGS := -m 512M \
              -serial stdio
 
 # Hard-Disk Boot Flags
-QEMUBDFLAGS := -m 512M \
+QEMUBDFLAGS := -m 1024M \
+               -enable-kvm -cpu host \
                -vga std \
                -boot c \
                -bios OVMF.fd \
@@ -152,6 +154,9 @@ ALL_USERSPACE := build/iso/hello.elf \
                  build/iso/kdiag.elf \
                  build/iso/Xfbdev.elf \
                  build/iso/xeyes.elf \
+                 build/iso/x11_cube.elf \
+                 build/iso/osmesa_cube.elf \
+                 build/iso/minecraft \
                  build/iso/start.sh \
                  build/iso/twm.elf \
                  build/iso/system.twmrc \
@@ -280,6 +285,21 @@ build/iso/xeyes.elf: res/xeyes.elf
 	@$(call MKDIR,build/iso)
 	$(call LOG_STEP,$(CLR_INFO),$< -> $@)
 	$(Q)$(call CP,res/xeyes.elf,$@)
+
+build/iso/x11_cube.elf: res/x11_cube.elf
+	@$(call MKDIR,build/iso)
+	$(call LOG_STEP,$(CLR_INFO),$< -> $@)
+	$(Q)$(call CP,res/x11_cube.elf,$@)
+
+build/iso/osmesa_cube.elf: res/osmesa_cube.elf
+	@$(call MKDIR,build/iso)
+	$(call LOG_STEP,$(CLR_INFO),$< -> $@)
+	$(Q)$(call CP,res/osmesa_cube.elf,$@)
+
+build/iso/minecraft: res/minecraft
+	@$(call MKDIR,build/iso)
+	$(call LOG_STEP,$(CLR_INFO),$< -> $@)
+	$(Q)$(call CP,res/minecraft,$@)
 
 build/iso/start.sh: res/start.sh
 	@$(call MKDIR,build/iso)

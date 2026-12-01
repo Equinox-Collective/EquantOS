@@ -104,12 +104,20 @@ void sched_block(task_t *task) {
 
 void sched_unblock(task_t *task) {
     if (!task) return;
+    if (task->state == TASK_STATE_SLEEPING) {
+        sched_wake(task);
+        return;
+    }
     sched_enqueue(task);
 }
 
 void sched_make_sleep(task_t *task, uint64_t sleep_until) {
     if (!task) return;
-    
+
+    task_t **link = &sleep_queue_head;
+    while (*link && *link != task) link = &(*link)->sleep_next;
+    if (*link) *link = task->sleep_next;
+
     task->state = TASK_STATE_SLEEPING;
     task->running = false;
     task->sleep_until = sleep_until;
@@ -227,8 +235,10 @@ uint64_t sched_switch(uint64_t current_rsp) {
 
     // CRITICAL: Perform hardware state restore ONLY when switching to a DIFFERENT task!
     if (current_task != prev_task) {
-        __asm__ volatile("fxsave64 (%0)"  :: "r"(task_fpu_area(prev_task))    : "memory");
-        __asm__ volatile("fxrstor64 (%0)" :: "r"(task_fpu_area(current_task)) : "memory");
+        extern void lockdiag_on_switch(void);
+        lockdiag_on_switch();
+        fpu_save(task_fpu_area(prev_task));
+        fpu_restore(task_fpu_area(current_task));
 
         uint64_t new_cr3 = (current_task->process && current_task->process->cr3 != 0) 
                            ? current_task->process->cr3 
@@ -245,6 +255,11 @@ uint64_t sched_switch(uint64_t current_rsp) {
         if (current_task->fs_base != 0) {
             wrmsr(IA32_FS_BASE_MSR, current_task->fs_base);
         }
+    }
+
+    if (current_task->sigpending && current_task->rsp) {
+        extern void signal_deliver_pending_cpu(void *cpu_state_ptr);
+        signal_deliver_pending_cpu((void *)current_task->rsp);
     }
 
     return current_task->rsp;

@@ -9,15 +9,17 @@
 #include "../net/tcp.h"
 #include "../drivers/tty/tty.h"
 #include "../drivers/audio/ac97.h"
+#include "../core/lock/lockdiag.h"
 
 volatile uint32_t tick = 0;
 
 extern void devfs_fb_flush(void);
 extern int tty_get_kd_mode(void);
 
-void timer_callback(void) {
+void timer_callback(cpu_state_t *state) {
     tick++;
     sched_timer_tick(tick);
+    lockdiag_tick(state);
 
     // Poll USB HID on every tick for 250 Hz mouse responsiveness
     xhci_timer_tick();

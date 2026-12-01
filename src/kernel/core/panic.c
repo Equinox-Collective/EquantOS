@@ -21,14 +21,38 @@ static void poll_keyboard_enter_for_reboot(void) {
     }
 }
 
-void __attribute__((noreturn)) panic_handler(cpu_state_t *state) {
+void panic_handler(cpu_state_t *state) {
     // If exception came from Ring 3 (User Code CS == 0x23 or User Stack SS == 0x1B)
     if (state != NULL && (state->cs == 0x23 || state->ss == 0x1B || (state->error_code & 4) != 0)) {
-        serial_puts(COM1, "\n[KERNEL] Unhandled User CPU Exception. Terminating task.\n");
+        extern bool signal_deliver_trap(void *cpu_state_ptr, int signum, uint64_t fault_addr);
+        int sig = 11; // SIGSEGV default
+        if (state->int_no == 0) sig = 8;      // #DE -> SIGFPE
+        else if (state->int_no == 6) sig = 4; // #UD -> SIGILL
+        else if (state->int_no == 16 || state->int_no == 19) sig = 8; // #MF/#XM -> SIGFPE
+        if (signal_deliver_trap(state, sig, 0)) {
+            return;
+        }
+        extern task_t *current_task;
+        char buf[32];
+        serial_puts(COM1, "\n[USER EXCEPTION] vec=");
+        itoa(state->int_no, 10, buf);
+        serial_puts(COM1, buf);
+        serial_puts(COM1, " err=0x");
+        itoa_hex(state->error_code, buf);
+        serial_puts(COM1, buf);
+        serial_puts(COM1, " pid=");
+        itoa((current_task && current_task->process) ? (int64_t)current_task->process->pid : -1, 10, buf);
+        serial_puts(COM1, buf);
+        serial_puts(COM1, " RIP=0x");
+        itoa_hex(state->rip, buf);
+        serial_puts(COM1, buf);
+        serial_puts(COM1, " RSP=0x");
+        itoa_hex(state->user_rsp, buf);
+        serial_puts(COM1, buf);
+        serial_puts(COM1, "\n");
         extern void term_print(const char *str);
         term_print("\n\033[31mSegmentation fault (core dumped)\033[0m\n");
         
-        extern task_t *current_task;
         extern void sched_yield(void);
         if (current_task && current_task->process) {
             current_task->process->exit_code = 139; // 128 + SIGSEGV
@@ -57,6 +81,15 @@ void __attribute__((noreturn)) kernel_panic(cpu_state_t *state, const char *file
     uint64_t cr2_fault_addr = 0;
     if (state != NULL && state->int_no == 14) {
         term_print("CR2    : 0x"); itoa_hex(cr2_fault_addr, buf); term_print(buf); term_print("\n");
+    }
+    if (state != NULL && state->int_no == 13 && state->cs == 0x8) {
+        uint64_t *frame = (uint64_t *)state->user_rsp;
+        serial_puts(COM1, "\n[GP FRAME] RIP=0x"); itoa_hex(frame[0], buf); serial_puts(COM1, buf);
+        serial_puts(COM1, " CS=0x"); itoa_hex(frame[1], buf); serial_puts(COM1, buf);
+        serial_puts(COM1, " RFLAGS=0x"); itoa_hex(frame[2], buf); serial_puts(COM1, buf);
+        serial_puts(COM1, " RSP=0x"); itoa_hex(frame[3], buf); serial_puts(COM1, buf);
+        serial_puts(COM1, " SS=0x"); itoa_hex(frame[4], buf); serial_puts(COM1, buf);
+        serial_puts(COM1, "\n");
     }
 
     // 1. ВЫВОД В SERIAL ПОРТ

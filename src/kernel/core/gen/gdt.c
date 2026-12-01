@@ -18,20 +18,24 @@ void init_gdt(void) {
     // Entry 0: 0x00 Null Descriptor (Required by x86-64 architecture)
 
     // Entry 1: 0x08 Kernel Code (Ring 0, 64-bit Long Mode)
-    gdt.entries[1].access = 0x9A;      // Present, Ring 0, Code, Exec/Read
-    gdt.entries[1].granularity = 0x20; // L-bit = 1 (64-bit Long Mode)
+    gdt.entries[1].limit_low   = 0xFFFF;
+    gdt.entries[1].access      = 0x9A; // Present, Ring 0, Code, Exec/Read
+    gdt.entries[1].granularity = 0xAF; // G=1, L=1 (64-bit Long Mode)
 
     // Entry 2: 0x10 Kernel Data (Ring 0)
-    gdt.entries[2].access = 0x92;      // Present, Ring 0, Data, Read/Write
-    gdt.entries[2].granularity = 0x00;
+    gdt.entries[2].limit_low   = 0xFFFF;
+    gdt.entries[2].access      = 0x92; // Present, Ring 0, Data, Read/Write
+    gdt.entries[2].granularity = 0xCF; // G=1, D/B=1
 
     // Entry 3: 0x18 User Data (Ring 3)
-    gdt.entries[3].access = 0xF2;      // Present, Ring 3, Data, Read/Write
-    gdt.entries[3].granularity = 0x00;
+    gdt.entries[3].limit_low   = 0xFFFF;
+    gdt.entries[3].access      = 0xF2; // Present, Ring 3, Data, Read/Write
+    gdt.entries[3].granularity = 0xCF; // G=1, D/B=1
 
     // Entry 4: 0x20 User Code (Ring 3, 64-bit Long Mode)
-    gdt.entries[4].access = 0xFA;      // Present, Ring 3, Code, Exec/Read
-    gdt.entries[4].granularity = 0x20; // L-bit = 1 (64-bit Long Mode)
+    gdt.entries[4].limit_low   = 0xFFFF;
+    gdt.entries[4].access      = 0xFA; // Present, Ring 3, Code, Exec/Read
+    gdt.entries[4].granularity = 0xAF; // G=1, L=1 (64-bit Long Mode)
 
     // Entry 5 & 6: 0x28 Task State Segment (Takes 16 bytes in Long Mode)
     uint64_t tss_base = (uint64_t)&tss;

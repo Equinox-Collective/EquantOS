@@ -8,7 +8,7 @@
 #include "vfs.h"
 
 #define PAGE_CACHE_HASH_SIZE 1024
-#define PAGE_CACHE_MAX_PAGES 2048 // 8MB of RAM dedicated for cache pool
+#define PAGE_CACHE_MAX_PAGES 8192 // 32MB of RAM dedicated for cache pool
 #define PAGE_CACHE_READ_AHEAD_PAGES 4 // sequential prefetch window (0 disables)
 #define PAGE_CACHE_SEQ_TRACK 16 // tracked streams for sequential detection
 

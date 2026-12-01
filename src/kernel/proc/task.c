@@ -18,7 +18,7 @@ void task_init_fpu(task_t *task) {
     memset(task->fpu_state, 0, sizeof(task->fpu_state));
     uint16_t *fpu_cw = (uint16_t *)task_fpu_area(task);
     fpu_cw[0] = 0x037F;
-    fpu_cw[2] = 0x00FF;
+    fpu_cw[2] = 0x0000; // FXSAVE abridged FTW: 0 = all 8 x87 registers empty
     uint32_t *fpu_mxcsr = (uint32_t *)((uint8_t *)task_fpu_area(task) + 24);
     *fpu_mxcsr = 0x1F80;
 }

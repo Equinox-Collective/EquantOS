@@ -32,8 +32,11 @@ static int atapi_read_blocks(uint64_t lba, uint32_t count, void *buf) {
     if (!g_atapi_io || count == 0 || !buf) return -1;
 
     uint16_t *dest = (uint16_t *)buf;
-    for (uint32_t s = 0; s < count; s++) {
-        uint32_t cur_lba = (uint32_t)(lba + s);
+    uint32_t remaining = count;
+    uint32_t cur_lba = (uint32_t)lba;
+
+    while (remaining > 0) {
+        uint32_t chunk = (remaining > 32) ? 32 : remaining;
 
         outb(g_atapi_io + 6, g_atapi_drive);
         for (int i = 0; i < 100000; i++) {
@@ -54,21 +57,21 @@ static int atapi_read_blocks(uint64_t lba, uint32_t count, void *buf) {
             (uint8_t)((cur_lba >> 8) & 0xFF),
             (uint8_t)(cur_lba & 0xFF),
             0,
-            0, 1,
+            (uint8_t)((chunk >> 8) & 0xFF),
+            (uint8_t)(chunk & 0xFF),
             0, 0, 0
         };
 
-        uint16_t *pkt16 = (uint16_t *)pkt;
-        for (int i = 0; i < 6; i++) {
-            outw(g_atapi_io, pkt16[i]);
+        outsw(g_atapi_io, pkt, 6);
+
+        for (uint32_t s = 0; s < chunk; s++) {
+            if (atapi_wait_ready(g_atapi_io) != 0) return -1;
+            insw(g_atapi_io, dest, 1024);
+            dest += 1024;
         }
 
-        if (atapi_wait_ready(g_atapi_io) != 0) return -1;
-
-        for (int i = 0; i < 1024; i++) {
-            dest[i] = inw(g_atapi_io);
-        }
-        dest += 1024;
+        cur_lba += chunk;
+        remaining -= chunk;
     }
     return 0;
 }
@@ -153,14 +156,26 @@ static int64_t iso9660_read(vfs_node_t *node, uint64_t offset, uint64_t size, ui
         uint64_t current_offset = offset + bytes_read;
         uint32_t iso_sec = extent_lba + (uint32_t)(current_offset / ISO_SECTOR_SIZE);
         uint32_t sec_offset = (uint32_t)(current_offset % ISO_SECTOR_SIZE);
+        uint64_t rem = bytes_to_read - bytes_read;
+
+        // Fast path: aligned multi-sector read directly into caller buffer
+        if (sec_offset == 0 && rem >= ISO_SECTOR_SIZE && iso_vol.dev.sector_size == ISO_SECTOR_SIZE) {
+            uint32_t full_secs = (uint32_t)(rem / ISO_SECTOR_SIZE);
+            if (full_secs > 32) full_secs = 32;
+            if (iso_vol.dev.read(iso_sec, full_secs, buffer + bytes_read) != 0) {
+                break;
+            }
+            bytes_read += (uint64_t)full_secs * ISO_SECTOR_SIZE;
+            continue;
+        }
 
         if (iso9660_read_sector(iso_vol.dev, iso_sec, sector_buf) != 0) {
             break;
         }
 
         uint64_t chunk = ISO_SECTOR_SIZE - sec_offset;
-        if (chunk > bytes_to_read - bytes_read) {
-            chunk = bytes_to_read - bytes_read;
+        if (chunk > rem) {
+            chunk = rem;
         }
 
         memcpy(buffer + bytes_read, sector_buf + sec_offset, chunk);
@@ -213,7 +228,7 @@ static vfs_node_t *iso9660_finddir(vfs_node_t *node, const char *name) {
             child->length = rec->data_length_lsb;
             child->inode = rec->extent_lba_lsb;
             child->ptr = (vfs_node_t *)(uintptr_t)rec->extent_lba_lsb;
-            child->flags = (rec->flags & 0x02) ? FS_DIRECTORY : FS_FILE;
+            child->flags = (rec->flags & 0x02) ? FS_DIRECTORY : (FS_FILE | FS_CACHEABLE);
             child->permissions = (rec->flags & 0x02) ? 0755 : 0644;
             child->ops = &iso_fops;
             child->parent = node;
@@ -271,7 +286,7 @@ static vfs_node_t *iso9660_readdir(vfs_node_t *node, uint32_t index) {
                 child->length = rec->data_length_lsb;
                 child->inode = rec->extent_lba_lsb;
                 child->ptr = (vfs_node_t *)(uintptr_t)rec->extent_lba_lsb;
-                child->flags = (rec->flags & 0x02) ? FS_DIRECTORY : FS_FILE;
+                child->flags = (rec->flags & 0x02) ? FS_DIRECTORY : (FS_FILE | FS_CACHEABLE);
                 child->permissions = (rec->flags & 0x02) ? 0755 : 0644;
                 child->ops = &iso_fops;
                 child->parent = node;

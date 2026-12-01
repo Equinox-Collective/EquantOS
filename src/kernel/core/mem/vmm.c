@@ -10,6 +10,7 @@
 #include "../../proc/task.h"
 
 void process_exit_current(int code); // proc/syscall.c
+bool signal_deliver_trap(void *cpu_state_ptr, int signum, uint64_t fault_addr); // proc/syscall.c
 // x86_64 page-table masks live in vmm.h (PTE_ADDR_MASK/PTE_FLAGS_MASK).
 extern void term_print(const char *str);
 
@@ -193,6 +194,35 @@ void vmm_page_fault_handler(cpu_state_t *state) {
      if (fault_addr < PAGE_SIZE) {
         bool from_user = (state->cs == 0x23) || ((state->error_code & 0x04) != 0);
         if (from_user && current_task && current_task->process) {
+            if (signal_deliver_trap(state, 11 /* SIGSEGV */, fault_addr)) {
+                return;
+            }
+            char buf[32];
+            serial_puts(COM1, "\n[VMM FAULT] User NULL-page #PF (PID: ");
+            itoa(current_task->process->pid, 10, buf);
+            serial_puts(COM1, buf);
+            serial_puts(COM1, ") CR2: 0x");
+            itoa_hex(fault_addr, buf);
+            serial_puts(COM1, buf);
+            serial_puts(COM1, " | RIP: 0x");
+            itoa_hex(state->rip, buf);
+            serial_puts(COM1, buf);
+            serial_puts(COM1, " | RSP: 0x");
+            itoa_hex(state->user_rsp, buf);
+            serial_puts(COM1, buf);
+            serial_puts(COM1, " | ERR: 0x");
+            itoa_hex(state->error_code, buf);
+            serial_puts(COM1, buf);
+            if (state->rip == 0 && state->user_rsp >= 0x1000 && state->user_rsp < 0x0000800000000000ULL) {
+                uint64_t cr3_v;
+                __asm__ volatile("mov %%cr3, %0" : "=r"(cr3_v));
+                if (vmm_get_phys((page_table_t *)VIRT(cr3_v & PTE_ADDR_MASK), state->user_rsp)) {
+                    serial_puts(COM1, " | RET: 0x");
+                    itoa_hex(*(uint64_t *)state->user_rsp, buf);
+                    serial_puts(COM1, buf);
+                }
+            }
+            serial_puts(COM1, "\n");
             process_exit_current(139); // 128 + SIGSEGV; closes descriptors, wakes parent
         }
         kernel_panic(state, __FILE__, __LINE__, "Fatal NULL pointer dereference (#PF)");
@@ -252,6 +282,9 @@ void vmm_page_fault_handler(cpu_state_t *state) {
     bool from_user = (state->cs == 0x23) || ((state->error_code & 0x04) != 0);
 
     if (from_user) {
+        if (signal_deliver_trap(state, 11 /* SIGSEGV */, fault_addr)) {
+            return;
+        }
         serial_puts(COM1, "\n[VMM FAULT] Segmentation Fault in User Process (PID: ");
         char buf[32];
         if (current_task && current_task->process) {

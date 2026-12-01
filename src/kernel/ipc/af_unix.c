@@ -207,11 +207,14 @@ int64_t unix_socket_read(unix_socket_t *sock, void *buf, size_t count, bool nonb
     }
 
     uint64_t to_read = (count < sock->count) ? count : sock->count;
-    for (uint64_t i = 0; i < to_read; i++) {
-        out[i] = sock->buffer[sock->read_pos];
-        sock->read_pos = (sock->read_pos + 1) % UNIX_SOCK_BUF_SIZE;
-        sock->count--;
+    uint64_t first = UNIX_SOCK_BUF_SIZE - sock->read_pos;
+    if (first > to_read) first = to_read;
+    memcpy(out, sock->buffer + sock->read_pos, first);
+    if (to_read > first) {
+        memcpy(out + first, sock->buffer, to_read - first);
     }
+    sock->read_pos = (sock->read_pos + to_read) % UNIX_SOCK_BUF_SIZE;
+    sock->count -= to_read;
 
     // Wake up peer writer if it was blocked waiting for free buffer space
     if (sock->peer && sock->peer->blocked_writer) {
@@ -229,11 +232,16 @@ int64_t unix_socket_write(unix_socket_t *sock, const void *buf, size_t count, bo
     unix_socket_t *dest = sock->peer;
     const uint8_t *in = (const uint8_t *)buf;
     size_t written = 0;
+    uint64_t spin_guard = 0;
 
     while (written < count) {
         while (dest->count >= UNIX_SOCK_BUF_SIZE) {
             if (dest->peer_closed || sock->peer_closed) return -EPIPE;
             if (nonblock) return written > 0 ? (int64_t)written : -EAGAIN;
+            if (++spin_guard == 1000000ULL) {
+                extern void lockdiag_dump_tasks(const char *reason, void *irq_state);
+                lockdiag_dump_tasks("AF_UNIX WRITE SPIN", NULL);
+            }
 
             if (current_task) {
                 sock->blocked_writer = current_task;
@@ -245,11 +253,20 @@ int64_t unix_socket_write(unix_socket_t *sock, const void *buf, size_t count, bo
             }
         }
 
-        dest->buffer[dest->write_pos] = in[written++];
-        dest->write_pos = (dest->write_pos + 1) % UNIX_SOCK_BUF_SIZE;
-        dest->count++;
+        uint64_t space = UNIX_SOCK_BUF_SIZE - dest->count;
+        uint64_t chunk = count - written;
+        if (chunk > space) chunk = space;
+        uint64_t first = UNIX_SOCK_BUF_SIZE - dest->write_pos;
+        if (first > chunk) first = chunk;
+        memcpy(dest->buffer + dest->write_pos, in + written, first);
+        if (chunk > first) {
+            memcpy(dest->buffer, in + written + first, chunk - first);
+        }
+        dest->write_pos = (dest->write_pos + chunk) % UNIX_SOCK_BUF_SIZE;
+        dest->count += chunk;
+        written += chunk;
 
-        // Wake up reading peer immediately
+        // Wake up reading peer once per batch
         io_wake_all();
         if (dest->blocked_reader) {
             sched_unblock(dest->blocked_reader);
